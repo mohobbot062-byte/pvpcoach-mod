@@ -1,0 +1,176 @@
+package com.pvpcoach;
+
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
+import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.font.TextRenderer;
+import net.minecraft.client.gui.DrawContext;
+import net.minecraft.client.option.KeyBinding;
+import net.minecraft.client.render.RenderTickCounter;
+import net.minecraft.client.util.InputUtil;
+import net.minecraft.entity.effect.StatusEffects;
+import net.minecraft.text.Text;
+import net.minecraft.util.ActionResult;
+import org.lwjgl.glfw.GLFW;
+
+public class PvpCoachClient implements ClientModInitializer {
+
+    private static boolean hudEnabled = true;
+
+    // Combat stats
+    private static int totalHits = 0;
+    private static int critHits = 0;
+    private static int jumpResetSuccess = 0;
+    private static int jumpResetAttempts = 0;
+
+    // Jump reset tracking
+    private static int lastHurtTime = 0;
+    private static int hurtWindowTicks = 0;
+    private static boolean jumpedInWindow = false;
+    private static String jumpResetFeedback = "";
+    private static int feedbackTimer = 0;
+
+    // Keybinds
+    private static KeyBinding toggleHudKey;
+    private static KeyBinding resetStatsKey;
+
+    @Override
+    public void onInitializeClient() {
+        toggleHudKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.pvpcoach.toggle_hud",
+                InputUtil.Type.KEYSYM,
+                GLFW.GLFW_KEY_K,
+                "category.pvpcoach"
+        ));
+
+        resetStatsKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.pvpcoach.reset_stats",
+                InputUtil.Type.KEYSYM,
+                GLFW.GLFW_KEY_R,
+                "category.pvpcoach"
+        ));
+
+        // Track hits and crits (client-side visual only)
+        AttackEntityCallback.EVENT.register((player, world, hand, entity, hitResult) -> {
+            if (world.isClient() && player != null) {
+                totalHits++;
+                boolean isCrit = player.getAttackCooldownProgress(0.5f) > 0.9f
+                        && player.fallDistance > 0.0f
+                        && !player.isOnGround()
+                        && !player.isClimbing()
+                        && !player.isTouchingWater()
+                        && !player.hasStatusEffect(StatusEffects.BLINDNESS)
+                        && !player.hasVehicle()
+                        && !player.isSprinting();
+                if (isCrit) {
+                    critHits++;
+                }
+            }
+            return ActionResult.PASS;
+        });
+
+        // Tick logic for keybinds & Jump Reset timing window
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            while (toggleHudKey.wasPressed()) {
+                hudEnabled = !hudEnabled;
+                if (client.player != null) {
+                    client.player.sendMessage(
+                            Text.literal("PvP Coach HUD: " + (hudEnabled ? "ON" : "OFF")),
+                            true
+                    );
+                }
+            }
+
+            while (resetStatsKey.wasPressed()) {
+                totalHits = 0;
+                critHits = 0;
+                jumpResetSuccess = 0;
+                jumpResetAttempts = 0;
+                jumpResetFeedback = "Stats Reset";
+                feedbackTimer = 30;
+            }
+
+            if (client.player == null) return;
+
+            int hurtTime = client.player.hurtTime;
+
+            // Detect new damage hit (start of jump reset window)
+            if (hurtTime > lastHurtTime && hurtTime >= 9) {
+                hurtWindowTicks = 4; // ideal early tick window (~200ms)
+                jumpedInWindow = false;
+                jumpResetAttempts++;
+            }
+            lastHurtTime = hurtTime;
+
+            // Check if player jumped during the hurt window
+            if (hurtWindowTicks > 0) {
+                if (!jumpedInWindow && client.options.jumpKey.isPressed() && !client.player.isOnGround()) {
+                    jumpedInWindow = true;
+                    jumpResetSuccess++;
+                    jumpResetFeedback = "JUMP RESET: PERFECT";
+                    feedbackTimer = 25;
+                }
+                hurtWindowTicks--;
+            }
+
+            if (feedbackTimer > 0) {
+                feedbackTimer--;
+            }
+        });
+
+        // Render HUD overlay
+        HudRenderCallback.EVENT.register(this::renderHud);
+    }
+
+    private void renderHud(DrawContext context, RenderTickCounter tickCounter) {
+        if (!hudEnabled) return;
+
+        MinecraftClient client = MinecraftClient.getInstance();
+        if (client.player == null || client.options.hudHidden) return;
+
+        TextRenderer tr = client.textRenderer;
+        int w = client.getWindow().getScaledWidth();
+        int h = client.getWindow().getScaledHeight();
+
+        // 1. Crit Timing Cue right under crosshair
+        float cooldown = client.player.getAttackCooldownProgress(0.5f);
+        boolean falling = client.player.fallDistance > 0.0f && !client.player.isOnGround();
+        boolean critReady = cooldown > 0.9f && falling && !client.player.isSprinting();
+
+        if (critReady) {
+            String msg = "CRIT READY";
+            int tw = tr.getWidth(msg);
+            context.drawTextWithShadow(tr, msg, (w - tw) / 2, (h / 2) + 18, 0xFF55FF55);
+        } else if (cooldown < 0.9f) {
+            int pct = (int) (cooldown * 100);
+            String msg = "CD: " + pct + "%";
+            int tw = tr.getWidth(msg);
+            context.drawTextWithShadow(tr, msg, (w - tw) / 2, (h / 2) + 18, 0xFFFFFF55);
+        }
+
+        // 2. Jump Reset Cue
+        if (hurtWindowTicks > 0 && !jumpedInWindow) {
+            String jrMsg = "[ JUMP! ]";
+            int tw = tr.getWidth(jrMsg);
+            context.drawTextWithShadow(tr, jrMsg, (w - tw) / 2, (h / 2) - 28, 0xFFFF5555);
+        } else if (feedbackTimer > 0 && !jumpResetFeedback.isEmpty()) {
+            int tw = tr.getWidth(jumpResetFeedback);
+            context.drawTextWithShadow(tr, jumpResetFeedback, (w - tw) / 2, (h / 2) - 28, 0xFF55FFFF);
+        }
+
+        // 3. Combat Stats HUD (top-left)
+        int x = 10;
+        int y = 10;
+        int critPct = totalHits > 0 ? (int) ((critHits * 100.0f) / totalHits) : 0;
+        int jrPct = jumpResetAttempts > 0 ? (int) ((jumpResetSuccess * 100.0f) / jumpResetAttempts) : 0;
+
+        context.fill(x - 4, y - 4, x + 135, y + 48, 0x66000000);
+        context.drawTextWithShadow(tr, "PvP Coach HUD", x, y, 0xFFFFAA00);
+        context.drawTextWithShadow(tr, "Hits: " + totalHits + " | Crits: " + critHits + " (" + critPct + "%)", x, y + 12, 0xFFFFFFFF);
+        context.drawTextWithShadow(tr, "Jump Resets: " + jumpResetSuccess + "/" + jumpResetAttempts + " (" + jrPct + "%)", x, y + 24, 0xFF55FF55);
+        context.drawTextWithShadow(tr, "[K] Toggle  [R] Reset", x, y + 36, 0xFFAAAAAA);
+    }
+}

@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "pvpcoach",
+  "version": "1.0.0",
+  "name": "PvP Coach HUD",
+  "description": "Client-side PvP practice HUD: Jump Reset indicator, Crit timing cue, and Combat stats.",
+  "authors": ["Custom"],
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.pvpcoach.PvpCoachClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
